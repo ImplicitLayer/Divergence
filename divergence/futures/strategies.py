@@ -1,96 +1,73 @@
+"""Simple futures / spot trading strategy calculations (gross, before financing)."""
+import numpy as np
+
+from divergence._validation import (
+    check_non_negative, check_number, check_positive,
+)
+
+__all__ = [
+    "buy_and_hold", "arbitrage", "short_selling", "basis_hedge_pnl",
+    "volatility_trading", "pairs_trading",
+]
+
+
 def buy_and_hold(prices, initial_investment):
+    """Final value of ``initial_investment`` held from the first to the last price."""
+    prices = np.asarray(prices, dtype=float)
+    if prices.ndim != 1 or prices.size < 1:
+        raise ValueError("prices must be a non-empty 1-D sequence")
+    if not np.all(np.isfinite(prices)) or np.any(prices <= 0):
+        raise ValueError("prices must be finite and positive")
+    investment = check_non_negative("initial_investment", initial_investment)
+    return float(investment / prices[0] * prices[-1])
+
+
+def arbitrage(price_a, price_b, quantity, fee_rate=0.0):
+    """Profit of buying the cheaper and selling the dearer of two quotes.
+
+    ``|price_a - price_b| * quantity`` minus ``fee_rate`` charged on the
+    notional of both legs; 0 if that is not positive (no trade).
     """
-    Calculate the final value of an investment using a buy-and-hold strategy.
-
-    :param prices: A list of prices for the asset over time.
-    :param initial_investment: The initial amount of money invested.
-
-    :return: The final value of the investment after holding until the last price.
-    """
-    shares = initial_investment / prices[0]  # Количество акций, которые можно купить
-    final_value = shares * prices[-1]  # Конечная стоимость
-    return final_value
-
-
-def arbitrage(price_a, price_b, quantity):
-    """
-    Calculate potential profit from arbitrage between two assets.
-
-    :param price_a: Price of the first asset.
-    :param price_b: Price of the second asset.
-    :param quantity: Quantity of assets involved in the arbitrage.
-
-    :return: Profit from arbitrage if possible; otherwise, returns 0.
-    """
-    if price_a < price_b:
-        profit = (price_b - price_a) * quantity
-        return profit
-    else:
-        return 0  # Нет возможности для арбитража
+    a, b = check_positive("price_a", price_a), check_positive("price_b", price_b)
+    qty = check_non_negative("quantity", quantity)
+    fee = check_non_negative("fee_rate", fee_rate) * (a + b) * qty
+    return max(abs(a - b) * qty - fee, 0.0)
 
 
 def short_selling(initial_price, final_price, quantity):
+    """P&L of a short sale: ``(initial - final) * quantity``."""
+    return (check_positive("initial_price", initial_price)
+            - check_positive("final_price", final_price)) * check_number("quantity", quantity)
+
+
+def basis_hedge_pnl(futures_price, spot_price, hedge_ratio, quantity):
+    """Locked-in basis P&L ``(F - S) * hedge_ratio * quantity`` (long spot, short futures).
+
+    Renamed from ``strategies.cross_hedging``, which silently shadowed
+    ``hedging.cross_hedging`` when both were star-imported.
     """
-    Calculate profit or loss from short selling an asset.
-
-    :param initial_price: Price at which the asset was sold short.
-    :param final_price: Price at which the asset is bought back.
-    :param quantity: Quantity of assets sold short.
-
-    :return: Profit from short selling if successful; otherwise, returns a negative loss.
-    """
-    if final_price < initial_price:
-        profit = (initial_price - final_price) * quantity
-        return profit
-    else:
-        loss = (final_price - initial_price) * quantity
-        return -loss  # Убыток
-
-
-def cross_hedging(futures_price, spot_price, hedge_ratio, quantity):
-    """
-    Calculate the hedged value from cross-hedging between futures and spot prices.
-
-    :param futures_price: Price of the futures contract.
-    :param spot_price: Current spot price of the asset.
-    :param hedge_ratio: Ratio used for hedging (how much to hedge).
-    :param quantity: Quantity of assets being hedged.
-
-    :return: Value derived from cross-hedging based on futures and spot prices.
-    """
-    hedged_value = (futures_price - spot_price) * hedge_ratio * quantity
-    return hedged_value
+    return ((check_positive("futures_price", futures_price)
+             - check_positive("spot_price", spot_price))
+            * check_number("hedge_ratio", hedge_ratio) * check_number("quantity", quantity))
 
 
 def volatility_trading(volatility_index, position_size, threshold):
-    """
-    Determine potential profit from trading based on volatility levels.
+    """Payoff of a long-volatility position struck at ``threshold``.
 
-    :param volatility_index: Current index measuring market volatility.
-    :param position_size: Size of the trading position taken based on volatility.
-    :param threshold: Predefined level of volatility to trigger trading.
-
-    :return: Potential profit if volatility exceeds threshold; otherwise, returns 0.
+    ``position_size * max(volatility_index - threshold, 0)`` (vega-notional
+    times the vol excess, like a volatility-swap payoff floored at zero).
     """
-    if volatility_index > threshold:  # threshold - заранее определенный уровень волатильности
-        return position_size * volatility_index  # Потенциальная прибыль
-    else:
-        return 0  # Нет торговли
+    vol = check_non_negative("volatility_index", volatility_index)
+    return max(vol - check_non_negative("threshold", threshold), 0.0) * check_number("position_size", position_size)
 
 
 def pairs_trading(price_a, price_b, quantity, threshold):
-    """
-    Calculate potential profit from pairs trading based on price spread.
+    """Expected gross profit of a pairs trade if the spread fully converges.
 
-    :param price_a: Price of the first asset in the pair.
-    :param price_b: Price of the second asset in the pair.
-    :param quantity: Quantity of assets involved in pairs trading.
-    :param threshold: Predefined level for spread to trigger trading.
-
-    :return: Potential profit if spread exceeds threshold; otherwise, returns 0.
+    Trades only when ``|price_a - price_b| > threshold`` (short the dearer,
+    long the cheaper); profit = ``|spread| * quantity``, else 0.
     """
-    spread = price_a - price_b
-    if spread > threshold:  # threshold - заранее определенный уровень спреда
-        return (price_a - price_b) * quantity  # Потенциальная прибыль
-    else:
-        return 0  # Нет торговли
+    spread = abs(check_positive("price_a", price_a) - check_positive("price_b", price_b))
+    if spread > check_non_negative("threshold", threshold):
+        return spread * check_non_negative("quantity", quantity)
+    return 0.0

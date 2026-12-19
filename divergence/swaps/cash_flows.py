@@ -1,47 +1,37 @@
+from divergence._validation import check_non_negative, check_number, check_rate
+
+__all__ = ["CashFlow", "CashFlowSeries"]
+
+
 class CashFlow:
     def __init__(self, amount, time_period):
-        """
-        Initializes a cash flow.
+        """A single cash flow.
 
-        :param amount: The amount of the cash flow.
-        :param time_period: The time period when the cash flow occurs (in years).
+        :param amount: the amount.
+        :param time_period: when it occurs, in years (>= 0).
         """
-        self.amount = amount
-        self.time_period = time_period
+        self.amount = check_number("amount", amount)
+        self.time_period = check_non_negative("time_period", time_period)
 
     def present_value(self, discount_rate):
-        """
-        Calculates the present value of the cash flow.
-
-        :param discount_rate: The discount rate.
-        :return: The present value of the cash flow.
-        """
-        return self.amount / (1 + discount_rate) ** self.time_period
+        """PV with annual compounding: ``amount / (1 + rate) ** years``."""
+        return self.amount / (1 + check_rate("discount_rate", discount_rate)) ** self.time_period
 
 
 class CashFlowSeries:
     def __init__(self):
-        """Initializes a series of cash flows."""
+        """A series of cash flows."""
         self.cash_flows = []
 
     def add_cash_flow(self, cash_flow):
-        """
-        Adds a cash flow to the series.
-
-        :param cash_flow: A CashFlow object.
-        """
+        """Add a :class:`CashFlow`."""
+        if not isinstance(cash_flow, CashFlow):
+            raise TypeError("cash_flow must be a CashFlow")
         self.cash_flows.append(cash_flow)
 
     def total_present_value(self, discount_rate):
-        """
-        Calculates the total present value of all cash flows in the series.
-
-        :param discount_rate: The discount rate.
-        :return: The total present value.
-        """
-        total_pv = sum(cf.present_value(discount_rate) for cf in self.cash_flows)
-        return total_pv
+        """Sum of the present values of all cash flows."""
+        return sum(cf.present_value(discount_rate) for cf in self.cash_flows)
 
     def __str__(self):
-        """Returns a string representation of the series of cash flows."""
         return "\n".join(f"Cash Flow: {cf.amount} at time {cf.time_period}" for cf in self.cash_flows)

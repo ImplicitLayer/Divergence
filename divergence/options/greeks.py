@@ -1,123 +1,85 @@
-import numpy as np
+"""Black-Scholes-Merton Greeks for European options.
+
+Unit conventions (the same as the underlying formulas, no rescaling):
+
+* ``delta``  - per 1.0 change in the underlying price
+* ``gamma``  - per 1.0 change in the underlying price (change of delta)
+* ``vega``   - per 1.00 (= 100 volatility points) change in ``sigma``;
+  divide by 100 for "per 1%"
+* ``theta``  - per year (calendar); divide by 365 for "per day"
+* ``rho``    - per 1.00 (= 100 percentage points) change in ``r``;
+  divide by 100 for "per 1%"
+
+All functions need ``T > 0`` and ``sigma > 0`` (Greeks are undefined at
+expiry or with zero volatility) and support a dividend yield ``q``.
+"""
+import math
+
 from scipy.stats import norm
 
+from divergence._validation import (
+    check_number, check_option_type, check_positive, d1_d2,
+)
 
-def delta(S, K, T, r, sigma, option_type="call"):
-    """
-    Calculate the Delta of a European option.
+__all__ = ["delta", "gamma", "theta", "vega", "rho", "greeks_summary"]
 
-    :param S: Current price of the underlying asset.
-    :param K: Strike price of the option.
-    :param T: Time to expiration (in years).
-    :param r: Risk-free interest rate (annualized).
-    :param sigma: Volatility of the underlying asset (annualized).
-    :param option_type: Type of the option ("call" or "put").
 
-    :return: Delta of the option.
-    """
-    d1 = (np.log(S / K) + (r + 0.5 * sigma ** 2) * T) / (sigma * np.sqrt(T))
+def _prepare(S, K, T, r, sigma, q):
+    S, K = check_positive("S", S), check_positive("K", K)
+    T, sigma = check_positive("T", T), check_positive("sigma", sigma)
+    r, q = check_number("r", r), check_number("q", q)
+    d1, d2 = d1_d2(S, K, T, r, sigma, q)
+    return S, K, T, r, sigma, q, d1, d2
+
+
+def delta(S, K, T, r, sigma, option_type="call", q=0.0):
+    """Delta of a European option."""
+    option_type = check_option_type(option_type)
+    S, K, T, r, sigma, q, d1, _ = _prepare(S, K, T, r, sigma, q)
     if option_type == "call":
-        return norm.cdf(d1)
-    else:
-        return norm.cdf(d1) - 1
+        return float(math.exp(-q * T) * norm.cdf(d1))
+    return float(-math.exp(-q * T) * norm.cdf(-d1))
 
 
-def gamma(S, K, T, r, sigma):
-    """
-    Calculate the Gamma of a European option.
-
-    :param S: Current price of the underlying asset.
-    :param K: Strike price of the option.
-    :param T: Time to expiration (in years).
-    :param r: Risk-free interest rate (annualized).
-    :param sigma: Volatility of the underlying asset (annualized).
-
-    :return: Gamma of the option.
-    """
-    d1 = (np.log(S / K) + (r + 0.5 * sigma ** 2) * T) / (sigma * np.sqrt(T))
-    return norm.pdf(d1) / (S * sigma * np.sqrt(T))
+def gamma(S, K, T, r, sigma, q=0.0):
+    """Gamma of a European option (identical for calls and puts)."""
+    S, K, T, r, sigma, q, d1, _ = _prepare(S, K, T, r, sigma, q)
+    return float(math.exp(-q * T) * norm.pdf(d1) / (S * sigma * math.sqrt(T)))
 
 
-def theta(S, K, T, r, sigma, option_type="call"):
-    """
-    Calculate the Theta of a European option.
-
-    :param S: Current price of the underlying asset.
-    :param K: Strike price of the option.
-    :param T: Time to expiration (in years).
-    :param r: Risk-free interest rate (annualized).
-    :param sigma: Volatility of the underlying asset (annualized).
-    :param option_type: Type of the option ("call" or "put").
-
-    :return: Theta of the option.
-    """
-    d1 = (np.log(S / K) + (r + 0.5 * sigma ** 2) * T) / (sigma * np.sqrt(T))
-    d2 = d1 - sigma * np.sqrt(T)
-
-    first_term = - (S * norm.pdf(d1) * sigma) / (2 * np.sqrt(T))
-
+def theta(S, K, T, r, sigma, option_type="call", q=0.0):
+    """Theta of a European option, per year."""
+    option_type = check_option_type(option_type)
+    S, K, T, r, sigma, q, d1, d2 = _prepare(S, K, T, r, sigma, q)
+    decay = -S * math.exp(-q * T) * norm.pdf(d1) * sigma / (2.0 * math.sqrt(T))
     if option_type == "call":
-        second_term = - r * K * np.exp(-r * T) * norm.cdf(d2)
-    else:
-        second_term = r * K * np.exp(-r * T) * norm.cdf(-d2)
-
-    return first_term + second_term
-
-
-def vega(S, K, T, r, sigma):
-    """
-    Calculate the Vega of a European option.
-
-    :param S: Current price of the underlying asset.
-    :param K: Strike price of the option.
-    :param T: Time to expiration (in years).
-    :param r: Risk-free interest rate (annualized).
-    :param sigma: Volatility of the underlying asset (annualized).
-
-    :return: Vega of the option.
-    """
-    d1 = (np.log(S / K) + (r + 0.5 * sigma ** 2) * T) / (sigma * np.sqrt(T))
-    return S * norm.pdf(d1) * np.sqrt(T)
+        return float(decay - r * K * math.exp(-r * T) * norm.cdf(d2)
+                     + q * S * math.exp(-q * T) * norm.cdf(d1))
+    return float(decay + r * K * math.exp(-r * T) * norm.cdf(-d2)
+                 - q * S * math.exp(-q * T) * norm.cdf(-d1))
 
 
-def rho(S, K, T, r, sigma, option_type="call"):
-    """
-    Calculate the Rho of a European option.
+def vega(S, K, T, r, sigma, q=0.0):
+    """Vega of a European option per 1.00 of volatility (identical for calls and puts)."""
+    S, K, T, r, sigma, q, d1, _ = _prepare(S, K, T, r, sigma, q)
+    return float(S * math.exp(-q * T) * norm.pdf(d1) * math.sqrt(T))
 
-    :param S: Current price of the underlying asset.
-    :param K: Strike price of the option.
-    :param T: Time to expiration (in years).
-    :param r: Risk-free interest rate (annualized).
-    :param sigma: Volatility of the underlying asset (annualized).
-    :param option_type: Type of the option ("call" or "put").
 
-    :return: Rho of the option.
-    """
-    d2 = (np.log(S / K) + (r + 0.5 * sigma ** 2) * T) / (sigma * np.sqrt(T)) - sigma * np.sqrt(T)
-
+def rho(S, K, T, r, sigma, option_type="call", q=0.0):
+    """Rho of a European option per 1.00 of the risk-free rate."""
+    option_type = check_option_type(option_type)
+    S, K, T, r, sigma, q, _, d2 = _prepare(S, K, T, r, sigma, q)
     if option_type == "call":
-        return K * T * np.exp(-r * T) * norm.cdf(d2)
-    else:
-        return -K * T * np.exp(-r * T) * norm.cdf(-d2)
+        return float(K * T * math.exp(-r * T) * norm.cdf(d2))
+    return float(-K * T * math.exp(-r * T) * norm.cdf(-d2))
 
 
-def greeks_summary(S, K, T, r, sigma, option_type="call"):
-    """
-    Generate a summary dictionary containing all Greeks for a European option.
-
-    :param S: Current price of the underlying asset.
-    :param K: Strike price of the option.
-    :param T: Time to expiration (in years).
-    :param r: Risk-free interest rate (annualized).
-    :param sigma: Volatility of the underlying asset (annualized).
-    :param option_type: Type of the option ("call" or "put").
-
-    :return: Dictionary containing Delta, Gamma, Theta, Vega and Rho for the specified options.
-    """
+def greeks_summary(S, K, T, r, sigma, option_type="call", q=0.0):
+    """Dictionary with Delta, Gamma, Theta, Vega and Rho."""
     return {
-        "Delta": delta(S, K, T, r, sigma, option_type),
-        "Gamma": gamma(S, K, T, r, sigma),
-        "Theta": theta(S, K, T, r, sigma, option_type),
-        "Vega": vega(S, K, T, r, sigma),
-        "Rho": rho(S, K, T, r, sigma, option_type)
+        "Delta": delta(S, K, T, r, sigma, option_type, q),
+        "Gamma": gamma(S, K, T, r, sigma, q),
+        "Theta": theta(S, K, T, r, sigma, option_type, q),
+        "Vega": vega(S, K, T, r, sigma, q),
+        "Rho": rho(S, K, T, r, sigma, option_type, q),
     }

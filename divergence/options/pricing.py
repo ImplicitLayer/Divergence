@@ -1,157 +1,214 @@
+"""European / American option pricing models.
+
+Conventions: ``T`` in years, ``r`` and ``q`` continuously compounded annual
+rates (risk-free rate and dividend yield), ``sigma`` annualised volatility
+(0.2 == 20%).
+"""
+import math
+
 import numpy as np
+from scipy.integrate import quad
 from scipy.stats import norm
 
+from divergence._validation import (
+    check_non_negative, check_number, check_option_type, check_positive,
+    d1_d2, deprecated,
+)
 
-# Black-Scholes model
-def black_scholes(S, K, T, r, sigma, option_type="call"):
+__all__ = [
+    "black_scholes", "binomial_tree", "monte_carlo",
+    "surface_volatility_price", "local_volatility", "stochastic_volatility",
+]
+
+
+def _intrinsic(S, K, option_type):
+    return max(S - K, 0.0) if option_type == "call" else max(K - S, 0.0)
+
+
+def black_scholes(S, K, T, r, sigma, option_type="call", q=0.0):
+    """Black-Scholes-Merton price of a European option.
+
+    :param S: spot price of the underlying.
+    :param K: strike.
+    :param T: time to expiry in years (``T == 0`` returns the intrinsic value).
+    :param r: continuously compounded risk-free rate.
+    :param sigma: annualised volatility (``sigma == 0`` returns the
+        discounted forward intrinsic value).
+    :param option_type: ``"call"`` or ``"put"``.
+    :param q: continuous dividend yield (default 0).
+    :return: option price (float).
     """
-    Calculate option price using the Black-Scholes model.
+    option_type = check_option_type(option_type)
+    S, K = check_positive("S", S), check_positive("K", K)
+    T, sigma = check_non_negative("T", T), check_non_negative("sigma", sigma)
+    r, q = check_number("r", r), check_number("q", q)
 
-    Parameters:
-    S : float  -> Current stock price
-    K : float  -> Strike price
-    T : float  -> Time to expiration (in years)
-    r : float  -> Risk-free interest rate (annualized)
-    sigma : float  -> Volatility of the underlying asset
-    option_type : str  -> "call" or "put"
+    if T == 0:
+        return _intrinsic(S, K, option_type)
+    fwd_s, disc_k = S * math.exp(-q * T), K * math.exp(-r * T)
+    if sigma == 0:
+        return max(fwd_s - disc_k, 0.0) if option_type == "call" else max(disc_k - fwd_s, 0.0)
 
-    Returns:
-    float: Option price
-    """
-    d1 = (np.log(S / K) + (r + 0.5 * sigma ** 2) * T) / (sigma * np.sqrt(T))
-    d2 = d1 - sigma * np.sqrt(T)
-
+    d1, d2 = d1_d2(S, K, T, r, sigma, q)
     if option_type == "call":
-        return S * norm.cdf(d1) - K * np.exp(-r * T) * norm.cdf(d2)
-    elif option_type == "put":
-        return K * np.exp(-r * T) * norm.cdf(-d2) - S * norm.cdf(-d1)
-    else:
-        raise ValueError("Invalid option type. Use 'call' or 'put'.")
+        return float(fwd_s * norm.cdf(d1) - disc_k * norm.cdf(d2))
+    return float(disc_k * norm.cdf(-d2) - fwd_s * norm.cdf(-d1))
 
 
-# Binomial tree model
-def binomial_tree(S, K, T, r, sigma, N, option_type="call"):
+def binomial_tree(S, K, T, r, sigma, N, option_type="call", q=0.0, american=False):
+    """Cox-Ross-Rubinstein binomial tree.
+
+    :param N: number of time steps (>= 1).
+    :param american: allow early exercise (default: European).
+    :return: option price (float).
     """
-    Calculate option price using the Binomial Tree model.
+    option_type = check_option_type(option_type)
+    S, K = check_positive("S", S), check_positive("K", K)
+    T, sigma = check_non_negative("T", T), check_non_negative("sigma", sigma)
+    r, q = check_number("r", r), check_number("q", q)
+    if int(N) != N or N < 1:
+        raise ValueError(f"N must be a positive integer, got {N!r}")
+    N = int(N)
 
-    Parameters:
-    S : float  -> Current stock price
-    K : float  -> Strike price
-    T : float  -> Time to expiration (in years)
-    r : float  -> Risk-free interest rate (annualized)
-    sigma : float  -> Volatility of the underlying asset
-    N : int  -> Number of time steps in the binomial tree
-    option_type : str  -> "call" or "put"
-
-    Returns:
-    float: Option price
-    """
+    if T == 0:
+        return _intrinsic(S, K, option_type)
+    if sigma == 0:
+        raise ValueError("binomial_tree requires sigma > 0; use black_scholes for sigma == 0")
 
     dt = T / N
-    u = np.exp(sigma * np.sqrt(dt))
-    d = 1 / u
-    p = (np.exp(r * dt) - d) / (u - d)
+    step = sigma * math.sqrt(dt)
+    u = math.exp(step)
+    d = 1.0 / u
+    p = (math.exp((r - q) * dt) - d) / (u - d)
+    if not 0.0 <= p <= 1.0:
+        raise ValueError(
+            f"risk-neutral probability {p:.4f} outside [0, 1]; increase N or sigma")
+    disc = math.exp(-r * dt)
 
-    # Initialize option values at maturity
-    option_values = np.maximum(0, (S * u ** np.arange(N, -1, -1) * d ** np.arange(0, N + 1) - K))
+    def payoff(prices):
+        return np.maximum(prices - K, 0.0) if option_type == "call" else np.maximum(K - prices, 0.0)
 
-    # Backward induction for option pricing
-    for _ in range(N):
-        option_values = np.exp(-r * dt) * (p * option_values[:-1] + (1 - p) * option_values[1:])
+    j = np.arange(N + 1)                       # number of down moves at maturity
+    values = payoff(S * np.exp((N - 2 * j) * step))
+    for i in range(N - 1, -1, -1):
+        values = disc * (p * values[:-1] + (1.0 - p) * values[1:])
+        if american:
+            j = np.arange(i + 1)
+            values = np.maximum(values, payoff(S * np.exp((i - 2 * j) * step)))
+    return float(values[0])
 
-    return option_values[0] if option_type == "call" else np.maximum(0, K - option_values[0])
 
+def monte_carlo(S, K, T, r, sigma, num_simulations=10000, option_type="call",
+                q=0.0, seed=None, antithetic=True, return_std_error=False):
+    """Monte Carlo price of a European option under GBM.
 
-# Monte Carlo model
-def monte_carlo(S, K, T, r, sigma, num_simulations=10000, option_type="call"):
+    Uses a private random generator (the global NumPy seed is never touched).
+
+    :param num_simulations: number of paths (>= 2).
+    :param seed: seed for reproducibility (``None`` = fresh entropy).
+    :param antithetic: use antithetic variates (variance reduction).
+    :param return_std_error: if True return ``(price, standard_error)``.
     """
-    Calculate option price using Monte Carlo simulation.
+    option_type = check_option_type(option_type)
+    S, K = check_positive("S", S), check_positive("K", K)
+    T, sigma = check_non_negative("T", T), check_non_negative("sigma", sigma)
+    r, q = check_number("r", r), check_number("q", q)
+    if int(num_simulations) != num_simulations or num_simulations < 2:
+        raise ValueError(f"num_simulations must be an integer >= 2, got {num_simulations!r}")
+    n = int(num_simulations)
 
-    Parameters:
-    S : float  -> Current stock price
-    K : float  -> Strike price
-    T : float  -> Time to expiration (in years)
-    r : float  -> Risk-free interest rate (annualized)
-    sigma : float  -> Volatility of the underlying asset
-    num_simulations : int  -> Number of simulations to run
-    option_type : str  -> "call" or "put"
+    if T == 0:
+        price = _intrinsic(S, K, option_type)
+        return (price, 0.0) if return_std_error else price
 
-    Returns:
-    float: Option price
-    """
-    np.random.seed(42)
-    Z = np.random.standard_normal(num_simulations)
-    ST = S * np.exp((r - 0.5 * sigma ** 2) * T + sigma * np.sqrt(T) * Z)
+    rng = np.random.default_rng(seed)
+    drift = (r - q - 0.5 * sigma ** 2) * T
+    vol = sigma * math.sqrt(T)
 
-    if option_type == "call":
-        payoff = np.maximum(ST - K, 0)
+    def payoff(z):
+        st = S * np.exp(drift + vol * z)
+        return np.maximum(st - K, 0.0) if option_type == "call" else np.maximum(K - st, 0.0)
+
+    if antithetic:
+        z = rng.standard_normal((n + 1) // 2)
+        samples = 0.5 * (payoff(z) + payoff(-z))
     else:
-        payoff = np.maximum(K - ST, 0)
+        samples = payoff(rng.standard_normal(n))
+    disc = math.exp(-r * T)
+    price = float(disc * samples.mean())
+    if return_std_error:
+        return price, float(disc * samples.std(ddof=1) / math.sqrt(len(samples)))
+    return price
 
-    return np.exp(-r * T) * np.mean(payoff)
+
+def surface_volatility_price(S, K, T, r, sigma_surface, option_type="call", q=0.0):
+    """Black-Scholes price using the implied volatility of ``(K, T)`` read off a surface.
+
+    :param sigma_surface: object with ``get_volatility(strike, expiry)``.
+
+    This is a *sticky-strike* implied-volatility pricer. It is **not** a
+    Dupire local-volatility model.
+    """
+    sigma = sigma_surface.get_volatility(K, T)
+    return black_scholes(S, K, T, r, sigma, option_type, q)
 
 
-# Local volatility model (placeholder)
 def local_volatility(S, K, T, r, sigma_surface, option_type="call"):
+    """Deprecated alias of :func:`surface_volatility_price`.
+
+    The old implementation looked the volatility up at ``(S, T)`` (spot)
+    instead of ``(K, T)`` (strike); the alias now uses the strike.
     """
-    Local volatility pricing using an interpolated volatility surface.
+    deprecated("local_volatility is deprecated: it was never a local-volatility "
+               "model. Use surface_volatility_price.")
+    return surface_volatility_price(S, K, T, r, sigma_surface, option_type)
 
-    Placeholder function. Requires a volatility surface model.
 
-    Parameters:
-    S : float  -> Current stock price
-    K : float  -> Strike price
-    T : float  -> Time to expiration (in years)
-    r : float  -> Risk-free interest rate (annualized)
-    sigma_surface: object  -> An object with a method get_volatility(S,T)
-    option_type: str  -> "call" or "put"
+def stochastic_volatility(S, K, T, r, v0, kappa, theta, sigma, rho=0.0,
+                          option_type="call", q=0.0):
+    """Heston (1993) European option price, semi-analytic (Fourier inversion).
 
-    Returns:
-    float: Option price based on local volatility.
+    Deterministic, no simulation noise. Uses the numerically stable
+    "little Heston trap" formulation of the characteristic function.
+
+    :param v0: initial variance (``sigma_0 ** 2``).
+    :param kappa: mean-reversion speed of the variance.
+    :param theta: long-run variance.
+    :param sigma: volatility of variance ("vol of vol").
+    :param rho: correlation between spot and variance shocks, in [-1, 1].
     """
+    option_type = check_option_type(option_type)
+    S, K = check_positive("S", S), check_positive("K", K)
+    T = check_non_negative("T", T)
+    r, q = check_number("r", r), check_number("q", q)
+    v0, theta = check_non_negative("v0", v0), check_non_negative("theta", theta)
+    kappa, sigma = check_positive("kappa", kappa), check_positive("sigma", sigma)
+    rho = check_number("rho", rho)
+    if not -1.0 <= rho <= 1.0:
+        raise ValueError(f"rho must be in [-1, 1], got {rho}")
+    if T == 0:
+        return _intrinsic(S, K, option_type)
 
-    sigma = sigma_surface.get_volatility(S, T)
-    return black_scholes(S, K, T, r, sigma, option_type)
+    x, ln_k = math.log(S), math.log(K)
 
+    def probability(j):
+        uj, b = (0.5, kappa - rho * sigma) if j == 1 else (-0.5, kappa)
 
-# Stochastic volatility model (Heston model placeholder)
-def stochastic_volatility(S, K, T, r, v0, kappa, theta, sigma,
-                          rho=0.0, option_type="call"):
-    """
-    Stochastic volatility pricing using Heston model.
+        def integrand(u):
+            iu = 1j * u
+            rsi = rho * sigma * iu
+            d = np.sqrt((rsi - b) ** 2 - sigma ** 2 * (2 * uj * iu - u ** 2))
+            g = (b - rsi - d) / (b - rsi + d)
+            e = np.exp(-d * T)
+            c = (r - q) * iu * T + (kappa * theta / sigma ** 2) * (
+                (b - rsi - d) * T - 2.0 * np.log((1.0 - g * e) / (1.0 - g)))
+            dd = (b - rsi - d) / sigma ** 2 * (1.0 - e) / (1.0 - g * e)
+            return (np.exp(-iu * ln_k + c + dd * v0 + iu * x) / iu).real
 
-    Placeholder function. Requires numerical solution.
+        integral, _ = quad(integrand, 1e-10, np.inf, limit=500, epsabs=1e-12, epsrel=1e-10)
+        return 0.5 + integral / math.pi
 
-    Parameters:
-    S: float  -> Current stock price
-    K: float  -> Strike price
-    T: float  -> Time to expiration (in years)
-    r: float  -> Risk-free interest rate (annualized)
-    v0: float  -> Initial variance
-    kappa: float  -> Rate of mean reversion
-    theta: float  -> Long-run average variance
-    sigma_heston: float  -> Volatility of variance process
-    rho: float  -> Correlation between asset and variance processes
-    option_type: str -> call" or "put"
-
-    Returns:
-    float: Option price based on stochastic volatility.
-    """
-    # Monte Carlo simulation for Heston Model (simplified)
-    num_simulations = 10000
-    dt = T / 100  # Time steps
-    V = np.full(num_simulations, v0)
-    S_sim = np.full(num_simulations, S)
-
-    for _ in range(100):
-        dW1 = np.random.randn(num_simulations) * np.sqrt(dt)
-        dW2 = rho * dW1 + np.sqrt(1 - rho ** 2) * np.random.randn(num_simulations) * np.sqrt(dt)
-        V = np.maximum(0, V + kappa * (theta - V) * dt + sigma * np.sqrt(V) * dW1)
-        S_sim *= np.exp((r - 0.5 * V) * dt + np.sqrt(V) * dW2)
-
-    if option_type == "call":
-        payoff = np.maximum(S_sim - K, 0)
-    else:
-        payoff = np.maximum(K - S_sim, 0)
-
-    return np.exp(-r * T) * np.mean(payoff)
+    fwd_s, disc_k = S * math.exp(-q * T), K * math.exp(-r * T)
+    call = fwd_s * probability(1) - disc_k * probability(2)
+    price = call if option_type == "call" else call - fwd_s + disc_k
+    return float(max(price, 0.0))

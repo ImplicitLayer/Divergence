@@ -1,6 +1,5 @@
-from .futures import *
-from .options import *
-from .swaps import *
-from .perfomance import *
+"""Divergence - derivatives analysis toolkit (futures, options, swaps, performance)."""
+from . import futures, options, swaps, performance
 
-__all__ = ['futures', 'options', 'swap', 'perfomance']
+__version__ = "0.2.0"
+__all__ = ["futures", "options", "swaps", "performance"]

@@ -1,145 +1,140 @@
+"""Futures hedging.
+
+Position model: you are **long** ``quantity`` units of the spot asset and
+**short** futures against it (a short hedge). Entering at spot ``S`` and
+futures ``F`` with full convergence at expiry locks in ``(F - S)`` per hedged
+unit (the *basis*, i.e. cash-and-carry profit when ``F > S``). Commission is
+charged on the **notional traded** in futures (``F * hedged_quantity``),
+not on profit.
+
+If ``contract_size`` is given, the hedge is rounded to a whole number of
+contracts (see :func:`hedge_contracts`) and P&L uses the actually hedged
+quantity.
+"""
+import math
+
+from divergence._validation import (
+    check_non_negative, check_number, check_positive, deprecated,
+)
+
+__all__ = [
+    "calculate_commission", "hedge_contracts", "minimum_variance_hedge_ratio",
+    "annualized_basis", "direct_hedging", "partial_hedging", "full_hedging",
+    "indirect_hedging", "cross_hedging", "options_hedging",
+    "long_term_hedging", "short_term_hedging",
+]
+
+
 def calculate_commission(amount, commission_rate):
+    """Commission on a traded notional ``amount`` (``|amount| * rate``)."""
+    return abs(check_number("amount", amount)) * check_non_negative("commission_rate", commission_rate)
+
+
+def hedge_contracts(quantity, contract_size, hedge_ratio=1.0):
+    """Whole number of futures contracts needed (rounded to nearest)."""
+    q = check_number("quantity", quantity)
+    size = check_positive("contract_size", contract_size)
+    h = check_number("hedge_ratio", hedge_ratio)
+    return int(round(q * h / size))
+
+
+def minimum_variance_hedge_ratio(correlation, sigma_spot, sigma_futures):
+    """Minimum-variance hedge ratio ``h* = rho * sigma_S / sigma_F``."""
+    rho = check_number("correlation", correlation)
+    if not -1.0 <= rho <= 1.0:
+        raise ValueError(f"correlation must be in [-1, 1], got {rho}")
+    return rho * check_non_negative("sigma_spot", sigma_spot) / check_positive("sigma_futures", sigma_futures)
+
+
+def annualized_basis(spot_price, futures_price, time_to_expiration):
+    """Annualised simple basis return ``(F / S - 1) / T``."""
+    S = check_positive("spot_price", spot_price)
+    F = check_positive("futures_price", futures_price)
+    T = check_positive("time_to_expiration", time_to_expiration)
+    return (F / S - 1.0) / T
+
+
+def _locked_pnl(spot_price, futures_price, quantity, hedge_ratio, commission_rate,
+                contract_size):
+    S = check_positive("spot_price", spot_price)
+    F = check_positive("futures_price", futures_price)
+    qty = check_number("quantity", quantity)
+    h = check_number("hedge_ratio", hedge_ratio)
+    if not 0.0 <= h <= 1.0:
+        raise ValueError(f"hedge_ratio must be in [0, 1], got {h}")
+    hedged = qty * h
+    if contract_size is not None:
+        hedged = hedge_contracts(qty, contract_size, h) * contract_size
+    gross = (F - S) * hedged
+    return gross - calculate_commission(F * hedged, commission_rate)
+
+
+def direct_hedging(spot_price, futures_price, quantity, commission_rate, contract_size=None):
+    """Locked-in P&L of a fully hedged long spot / short futures position, net of commission."""
+    return _locked_pnl(spot_price, futures_price, quantity, 1.0, commission_rate, contract_size)
+
+
+def full_hedging(spot_price, futures_price, quantity, commission_rate, contract_size=None):
+    """Same as :func:`direct_hedging` (hedge ratio 1)."""
+    return _locked_pnl(spot_price, futures_price, quantity, 1.0, commission_rate, contract_size)
+
+
+def partial_hedging(spot_price, futures_price, quantity, hedge_ratio, commission_rate,
+                    contract_size=None):
+    """Locked-in P&L when only ``hedge_ratio`` (0..1) of the position is hedged.
+
+    The unhedged remainder carries open price risk and contributes 0 at the
+    current mark.
     """
-    Calculate the commission based on the amount and commission rate.
+    return _locked_pnl(spot_price, futures_price, quantity, hedge_ratio, commission_rate, contract_size)
 
-    :param amount: The total amount on which the commission is calculated.
-    :param commission_rate: The rate of the commission (as a decimal).
-    :return: The calculated commission.
+
+def indirect_hedging(spot_price_a, futures_price_a, quantity_a,
+                     spot_price_b, futures_price_b, quantity_b, commission_rate):
+    """Sum of two independent fully hedged positions (A and B)."""
+    return (_locked_pnl(spot_price_a, futures_price_a, quantity_a, 1.0, commission_rate, None)
+            + _locked_pnl(spot_price_b, futures_price_b, quantity_b, 1.0, commission_rate, None))
+
+
+def cross_hedging(spot_price_a, futures_price_a, quantity_a,
+                  spot_price_b, futures_price_b, quantity_b, commission_rate):
+    """Alias of :func:`indirect_hedging` (two assets, each hedged against its own futures)."""
+    return indirect_hedging(spot_price_a, futures_price_a, quantity_a,
+                            spot_price_b, futures_price_b, quantity_b, commission_rate)
+
+
+def options_hedging(spot_price, option_price, quantity, commission_rate, strike_price=None):
+    """Worst-case P&L of a protective put at expiry, net of commission.
+
+    Long ``quantity`` of the asset bought at ``spot_price`` plus long puts with
+    strike ``strike_price`` bought at premium ``option_price`` each: the loss is
+    capped at ``(strike - spot - premium) * quantity``. Commission is charged
+    on the premium paid.
+
+    ``strike_price`` is required (the old version had no strike and returned
+    ``(spot - premium) * quantity``, which is not a hedge result).
     """
-    return amount * commission_rate
-
-
-def direct_hedging(spot_price, futures_price, quantity, commission_rate):
-    """
-    Calculate profit or loss from direct hedging.
-
-    :param spot_price: Current price of the asset.
-    :param futures_price: Price of the futures contract.
-    :param quantity: Quantity of the asset being hedged.
-    :param commission_rate: The rate of the commission (as a decimal).
-    :return: Net profit or loss after deducting commission.
-    """
-    profit_or_loss = (spot_price - futures_price) * quantity
-    commission = calculate_commission(abs(profit_or_loss), commission_rate)
-    return profit_or_loss - commission
-
-
-def indirect_hedging(spot_price_a, futures_price_a, quantity_a, spot_price_b, futures_price_b, quantity_b, commission_rate):
-    """
-    Calculate profit or loss from indirect hedging involving two assets.
-
-    :param spot_price_a: Current price of the first asset.
-    :param futures_price_a: Price of the futures contract for the first asset.
-    :param quantity_a: Quantity of the first asset being hedged.
-    :param spot_price_b: Current price of the second asset.
-    :param futures_price_b: Price of the futures contract for the second asset.
-    :param quantity_b: Quantity of the second asset being hedged.
-    :param commission_rate: The rate of the commission (as a decimal).
-    :return: Net profit or loss after deducting commission from both assets.
-    """
-    profit_or_loss_a = (spot_price_a - futures_price_a) * quantity_a
-    profit_or_loss_b = (spot_price_b - futures_price_b) * quantity_b
-    total_profit_or_loss = profit_or_loss_a + profit_or_loss_b
-    commission = calculate_commission(abs(total_profit_or_loss), commission_rate)
-    return total_profit_or_loss - commission
-
-
-def full_hedging(spot_price, futures_price, quantity, commission_rate):
-    """
-    Calculate profit or loss from full hedging.
-
-    :param spot_price: Current price of the asset.
-    :param futures_price: Price of the futures contract.
-    :param quantity: Quantity of the asset being hedged.
-    :param commission_rate: The rate of the commission (as a decimal).
-    :return: Net profit or loss after deducting commission for full hedging.
-    """
-    futures_quantity = quantity / 100  # Предположим, что один фьючерсный контракт на 100 единиц
-    profit_or_loss = -futures_price * futures_quantity
-    commission = calculate_commission(abs(profit_or_loss), commission_rate)
-    return profit_or_loss - commission
-
-
-def partial_hedging(spot_price, futures_price, quantity, hedge_ratio, commission_rate):
-    """
-    Calculate profit or loss from partial hedging.
-
-    :param spot_price: Current price of the asset.
-    :param futures_price: Price of the futures contract.
-    :param quantity: Quantity of the asset being hedged.
-    :param hedge_ratio: Ratio indicating how much to hedge (between 0 and 1).
-    :param commission_rate: The rate of the commission (as a decimal).
-    :return: Net profit or loss after deducting commission for partial hedging.
-    """
-    futures_quantity = (quantity * hedge_ratio) / 100
-    profit_or_loss = -futures_price * futures_quantity + (spot_price - futures_price) * quantity
-    commission = calculate_commission(abs(profit_or_loss), commission_rate)
-    return profit_or_loss - commission
+    if strike_price is None:
+        raise ValueError("options_hedging now requires strike_price (protective put strike)")
+    S = check_positive("spot_price", spot_price)
+    K = check_positive("strike_price", strike_price)
+    premium = check_non_negative("option_price", option_price)
+    qty = check_number("quantity", quantity)
+    gross = (K - S - premium) * qty
+    return gross - calculate_commission(premium * qty, commission_rate)
 
 
 def long_term_hedging(spot_price, futures_price, quantity, time_period, commission_rate):
-    """
-    Calculate profit or loss from long-term hedging.
-
-    :param spot_price: Current price of the asset.
-    :param futures_price: Price of the futures contract.
-    :param quantity: Quantity of the asset being hedged.
-    :param time_period: Time period over which to calculate profits/losses (in years).
-    :param commission_rate: The rate of the commission (as a decimal).
-    :return: Net profit or loss after deducting commissions for long-term hedging.
-    """
-    profit_or_loss = (spot_price - futures_price) * quantity * time_period
-    commission = calculate_commission(abs(profit_or_loss), commission_rate)
-    return profit_or_loss - commission
+    """Deprecated: ``time_period`` had no financial meaning; equals :func:`direct_hedging`."""
+    deprecated("long_term_hedging is deprecated: time_period was multiplied into the P&L "
+               "without justification. Use direct_hedging / annualized_basis.")
+    check_positive("time_period", time_period)
+    return direct_hedging(spot_price, futures_price, quantity, commission_rate)
 
 
 def short_term_hedging(spot_price, futures_price, quantity, time_period, commission_rate):
-    """
-    Calculate profit or loss from short-term hedging.
-
-    :param spot_price: Current price of the asset.
-    :param futures_price: Price of the futures contract.
-    :param quantity: Quantity of the asset being hedged.
-    :param time_period: Time period over which to calculate profits/losses (in years).
-    :param commission_rate: The rate of the commission (as a decimal).
-    :return: Net profit or loss after deducting commissions for short-term hedging.
-    """
-    profit_or_loss = (spot_price - futures_price) * quantity * time_period
-    commission = calculate_commission(abs(profit_or_loss), commission_rate)
-    return profit_or_loss - commission
-
-
-def options_hedging(spot_price, option_price, quantity, commission_rate):
-    """
-    Calculate profit or loss from options hedging.
-
-    :param spot_price: Current price of the underlying asset.
-    :param option_price: Price paid for purchasing options contracts.
-    :param quantity: Quantity of options contracts held/hedged.
-    :param commission_rate: The rate of the commissions (as a decimal).
-    :return: Net profit or loss after deducting commissions for options hedging.
-    """
-    profit_or_loss = (spot_price - option_price) * quantity
-    commission = calculate_commission(abs(profit_or_loss), commission_rate)
-    return profit_or_loss - commission
-
-
-def cross_hedging(spot_price_a, futures_price_a, quantity_a, spot_price_b, futures_price_b, quantity_b, commission_rate):
-    """
-    Calculate profit or loss from cross-hedging involving two different assets.
-
-    :param spot_price_a: Current price of the first asset.
-    :param futures_price_a: Price of the futures contract for the first asset.
-    :param quantity_a: Quantity of the first asset being hedged.
-    :param spot_price_b: Current price of the second asset.
-    :param futures_price_b: Price of the futures contract for the second asset.
-    :param quantity_b: Quantity of the second asset being hedged.
-    :param commission_rate: The rate of the commission (as a decimal).
-
-    :return: Net profit or loss after deducting commission from both assets involved in cross-hedging.
-    """
-    profit_or_loss_a = (spot_price_a - futures_price_a) * quantity_a
-    profit_or_loss_b = (spot_price_b - futures_price_b) * quantity_b
-    total_profit_or_loss = profit_or_loss_a + profit_or_loss_b
-    commission = calculate_commission(abs(total_profit_or_loss), commission_rate)
-    return total_profit_or_loss - commission
+    """Deprecated: identical to :func:`long_term_hedging`."""
+    deprecated("short_term_hedging is deprecated: time_period was multiplied into the P&L "
+               "without justification. Use direct_hedging / annualized_basis.")
+    check_positive("time_period", time_period)
+    return direct_hedging(spot_price, futures_price, quantity, commission_rate)

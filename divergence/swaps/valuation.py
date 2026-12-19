@@ -1,187 +1,114 @@
+"""Flat-curve swap valuation (one constant rate/price for the whole life).
+
+Discounting uses periodic compounding at the payment frequency. These
+classes are deliberately simple; for term structures use
+:mod:`divergence.swaps.swap` with explicit per-period flows.
+"""
+from divergence._validation import check_number, check_positive, check_rate, n_periods
+
+__all__ = ["InterestRateSwapValuation", "CurrencySwapValuation", "CommoditySwapValuation"]
+
+
+def _annuity(payment, rate, frequency, periods, final_extra=0.0):
+    """PV of ``payment`` each period for ``periods`` periods (+ ``final_extra`` at the end)."""
+    rate = check_rate("rate", rate)
+    pv = 0.0
+    for i in range(1, periods + 1):
+        flow = payment + (final_extra if i == periods else 0.0)
+        pv += flow / (1 + rate / frequency) ** i
+    return pv
+
+
 class InterestRateSwapValuation:
     def __init__(self, notional, fixed_rate, floating_rate, payment_frequency, years_to_maturity):
-        """
-        Initializes the Interest Rate Swap Valuation.
+        """Plain-vanilla IRS with a flat expected floating rate.
 
-        :param notional: The principal amount of the swap.
-        :param fixed_rate: The fixed interest rate paid by one party.
-        :param floating_rate: The floating interest rate received by one party.
-        :param payment_frequency: The number of payments per year (e.g., 1 for annual, 2 for semi-annual).
-        :param years_to_maturity: The total duration of the swap in years.
+        :param floating_rate: expected (flat) floating rate, annualised.
         """
-        self.notional = notional
-        self.fixed_rate = fixed_rate
-        self.floating_rate = floating_rate
-        self.payment_frequency = payment_frequency
-        self.years_to_maturity = years_to_maturity
+        self.notional = check_number("notional", notional)
+        self.fixed_rate = check_number("fixed_rate", fixed_rate)
+        self.floating_rate = check_number("floating_rate", floating_rate)
+        self.payment_frequency = check_positive("payment_frequency", payment_frequency)
+        self.years_to_maturity = check_positive("years_to_maturity", years_to_maturity)
+        self._n = n_periods(years_to_maturity, payment_frequency)
 
     def present_value_fixed_leg(self, market_rate):
-        """
-        Calculates the present value of the fixed leg of the swap.
-
-        :param market_rate: The market interest rate used for discounting.
-        :return: The present value of the fixed leg.
-        """
-        fixed_payment = self.notional * self.fixed_rate / self.payment_frequency
-        total_pv = 0
-
-        for t in range(1, self.years_to_maturity * self.payment_frequency + 1):
-            discount_factor = 1 / (1 + market_rate / self.payment_frequency) ** t
-            total_pv += fixed_payment * discount_factor
-
-        return total_pv
+        return _annuity(self.notional * self.fixed_rate / self.payment_frequency,
+                        market_rate, self.payment_frequency, self._n)
 
     def present_value_floating_leg(self, market_rate):
-        """
-        Calculates the present value of the floating leg of the swap.
-
-        :param market_rate: The market interest rate used for discounting.
-        :return: The present value of the floating leg.
-        """
-        floating_payment = self.notional * self.floating_rate / self.payment_frequency
-        total_pv = 0
-
-        for t in range(1, self.years_to_maturity * self.payment_frequency + 1):
-            discount_factor = 1 / (1 + market_rate / self.payment_frequency) ** t
-            total_pv += floating_payment * discount_factor
-
-        return total_pv
+        return _annuity(self.notional * self.floating_rate / self.payment_frequency,
+                        market_rate, self.payment_frequency, self._n)
 
     def net_present_value(self, market_rate):
-        """
-        Calculates the net present value (NPV) of the interest rate swap.
-
-        :param market_rate: The market interest rate used for discounting.
-        :return: The net present value of the swap (PV_fixed - PV_floating).
-        """
-        pv_fixed = self.present_value_fixed_leg(market_rate)
-        pv_floating = self.present_value_floating_leg(market_rate)
-
-        return pv_fixed - pv_floating
+        """``PV_fixed - PV_floating``: value to the party **receiving fixed**."""
+        return self.present_value_fixed_leg(market_rate) - self.present_value_floating_leg(market_rate)
 
 
 class CurrencySwapValuation:
-    def __init__(self, notional_a, notional_b, fixed_rate_a, fixed_rate_b, payment_frequency, years_to_maturity):
-        """
-        Initializes the Currency Swap Valuation.
+    def __init__(self, notional_a, notional_b, fixed_rate_a, fixed_rate_b,
+                 payment_frequency, years_to_maturity, include_principal=True):
+        """Fixed-for-fixed currency swap on a flat curve in each currency.
 
-        :param notional_a: The principal amount in currency A.
-        :param notional_b: The principal amount in currency B.
-        :param fixed_rate_a: The fixed interest rate for currency A.
-        :param fixed_rate_b: The fixed interest rate for currency B.
-        :param payment_frequency: The number of payments per year (e.g., 1 for annual, 2 for semi-annual).
-        :param years_to_maturity: The total duration of the swap in years.
+        :param include_principal: include the final re-exchange of notionals (default True).
         """
-        self.notional_a = notional_a
-        self.notional_b = notional_b
-        self.fixed_rate_a = fixed_rate_a
-        self.fixed_rate_b = fixed_rate_b
-        self.payment_frequency = payment_frequency
-        self.years_to_maturity = years_to_maturity
+        self.notional_a = check_number("notional_a", notional_a)
+        self.notional_b = check_number("notional_b", notional_b)
+        self.fixed_rate_a = check_number("fixed_rate_a", fixed_rate_a)
+        self.fixed_rate_b = check_number("fixed_rate_b", fixed_rate_b)
+        self.payment_frequency = check_positive("payment_frequency", payment_frequency)
+        self.years_to_maturity = check_positive("years_to_maturity", years_to_maturity)
+        self.include_principal = include_principal
+        self._n = n_periods(years_to_maturity, payment_frequency)
+
+    def _pv(self, notional, fixed_rate, market_rate):
+        return _annuity(notional * fixed_rate / self.payment_frequency, market_rate,
+                        self.payment_frequency, self._n,
+                        final_extra=notional if self.include_principal else 0.0)
 
     def present_value_fixed_leg_a(self, market_rate_a):
-        """
-        Calculates the present value of the fixed leg for currency A.
-
-        :param market_rate_a: The market interest rate used for discounting currency A's cash flows.
-        :return: The present value of the fixed leg for currency A.
-        """
-        fixed_payment_a = self.notional_a * self.fixed_rate_a / self.payment_frequency
-        total_pv_a = 0
-
-        for t in range(1, self.years_to_maturity * self.payment_frequency + 1):
-            discount_factor_a = 1 / (1 + market_rate_a / self.payment_frequency) ** t
-            total_pv_a += fixed_payment_a * discount_factor_a
-
-        return total_pv_a
+        return self._pv(self.notional_a, self.fixed_rate_a, market_rate_a)
 
     def present_value_fixed_leg_b(self, market_rate_b):
-        """
-        Calculates the present value of the fixed leg for currency B.
+        return self._pv(self.notional_b, self.fixed_rate_b, market_rate_b)
 
-        :param market_rate_b: The market interest rate used for discounting currency B's cash flows.
-        :return: The present value of the fixed leg for currency B.
-        """
-        fixed_payment_b = self.notional_b * self.fixed_rate_b / self.payment_frequency
-        total_pv_b = 0
-
-        for t in range(1, self.years_to_maturity * self.payment_frequency + 1):
-            discount_factor_b = 1 / (1 + market_rate_b / self.payment_frequency) ** t
-            total_pv_b += fixed_payment_b * discount_factor_b
-
-        return total_pv_b
-
-    def net_present_value(self, market_rate_a, market_rate_b):
-        """
-        Calculates the net present value (NPV) of the currency swap.
-
-        :param market_rate_a: The market interest rate used for discounting currency A's cash flows.
-        :param market_rate_b: The market interest rate used for discounting currency B's cash flows.
-        :return: The net present value of the swap (PV_fixed_A - PV_fixed_B).
-        """
-        pv_fixed_a = self.present_value_fixed_leg_a(market_rate_a)
-        pv_fixed_b = self.present_value_fixed_leg_b(market_rate_b)
-
-        return pv_fixed_a - pv_fixed_b
+    def net_present_value(self, market_rate_a, market_rate_b, fx_rate=1.0):
+        """``PV_A - fx_rate * PV_B`` in currency A (``fx_rate`` = A per 1 B)."""
+        fx_rate = check_positive("fx_rate", fx_rate)
+        return (self.present_value_fixed_leg_a(market_rate_a)
+                - fx_rate * self.present_value_fixed_leg_b(market_rate_b))
 
 
 class CommoditySwapValuation:
     def __init__(self, notional, fixed_price, floating_price, payment_frequency, years_to_maturity):
+        """Commodity swap with a flat expected floating price.
+
+        :param notional: commodity quantity per year; each period settles
+            ``notional / payment_frequency`` units.
+        :param floating_price: default expected floating price per unit.
         """
-        Initializes the Commodity Swap Valuation.
+        self.notional = check_number("notional", notional)
+        self.fixed_price = check_number("fixed_price", fixed_price)
+        self.floating_price = check_number("floating_price", floating_price)
+        self.payment_frequency = check_positive("payment_frequency", payment_frequency)
+        self.years_to_maturity = check_positive("years_to_maturity", years_to_maturity)
+        self._n = n_periods(years_to_maturity, payment_frequency)
 
-        :param notional: The principal amount of the commodity swap.
-        :param fixed_price: The agreed-upon price to be paid in each period.
-        :param floating_price: The variable price received based on current market conditions.
-        :param payment_frequency: The number of payments per year (e.g., 1 for annual, 2 for semi-annual).
-        :param years_to_maturity: The total duration of the swap in years.
+    def present_value_fixed_leg(self, *, discount_rate):
+        return _annuity(self.notional * self.fixed_price / self.payment_frequency,
+                        discount_rate, self.payment_frequency, self._n)
+
+    def present_value_floating_leg(self, market_price=None, *, discount_rate):
+        """PV of the floating leg at ``market_price`` (default: ``floating_price``)."""
+        price = self.floating_price if market_price is None else check_number("market_price", market_price)
+        return _annuity(self.notional * price / self.payment_frequency,
+                        discount_rate, self.payment_frequency, self._n)
+
+    def net_present_value(self, market_price=None, *, discount_rate):
+        """``PV_fixed - PV_floating``: value to the party **paying floating / receiving fixed**.
+
+        ``discount_rate`` is keyword-only on purpose: the previous version
+        discounted with the commodity *price* by mistake.
         """
-        self.notional = notional
-        self.fixed_price = fixed_price
-        self.floating_price = floating_price
-        self.payment_frequency = payment_frequency
-        self.years_to_maturity = years_to_maturity
-
-    def present_value_fixed_leg(self, market_price):
-        """
-        Calculates the present value of the fixed leg based on a predetermined price.
-
-        :param market_price: Current price used to calculate cash flows and discounts.
-        :return: Present value of cash flows from the fixed leg.
-        """
-        fixed_payment = self.notional * self.fixed_price / self.payment_frequency
-        total_pv = 0
-
-        for t in range(1, self.years_to_maturity * self.payment_frequency + 1):
-            discount_factor = 1 / (1 + market_price / self.payment_frequency) ** t
-            total_pv += fixed_payment * discount_factor
-
-        return total_pv
-
-    def present_value_floating_leg(self, market_price):
-        """
-        Calculates the present value of the floating leg based on current prices.
-
-        :param market_price: Current price used to calculate cash flows and discounts.
-        :return: Present value of cash flows from the floating leg.
-        """
-        floating_payment = self.notional * self.floating_price / self.payment_frequency
-        total_pv = 0
-
-        for t in range(1, self.years_to_maturity * self.payment_frequency + 1):
-            discount_factor = 1 / (1 + market_price / self.payment_frequency) ** t
-            total_pv += floating_payment * discount_factor
-
-        return total_pv
-
-    def net_present_value(self, market_price):
-        """
-        Calculates the net present value (NPV) of the commodity swap.
-
-        :param market_price: Current price used to calculate cash flows and discounts.
-        :return: Net present value calculated as PV_fixed - PV_floating.
-        """
-        pv_fixed = self.present_value_fixed_leg(market_price)
-        pv_floating = self.present_value_floating_leg(market_price)
-
-        return pv_fixed - pv_floating
+        return (self.present_value_fixed_leg(discount_rate=discount_rate)
+                - self.present_value_floating_leg(market_price, discount_rate=discount_rate))
