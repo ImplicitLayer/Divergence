@@ -14,10 +14,10 @@ A small Python toolkit for analysing derivatives: **futures**, **options**,
 git clone https://github.com/ImplicitLayer/Divergence.git
 cd Divergence
 pip install -e ".[dev]"      # or: pip install -r requirements.txt
-pytest                       # 250+ tests
+pytest                       # 800+ tests
 ```
 
-Python >= 3.9, numpy, scipy, pandas.
+Python >= 3.10, numpy, scipy, pandas. Exchange data needs `ccxt`: `pip install -e ".[crypto]"`.
 
 ## Conventions (read this once)
 
@@ -47,6 +47,12 @@ Python >= 3.9, numpy, scipy, pandas.
 
 ### `divergence.swaps`
 Interest-rate, currency (with principal exchange and FX) and commodity swaps; flat-curve valuation classes; cash-flow series.
+
+### `divergence.crypto`
+* `perps` - funding conversions and annualisation, basis, Binance-style premium index / funding formula, funding-adjusted fair price, cash-and-carry P&L, break-even holding time, cross-exchange funding edge, funding statistics.
+* `volatility` - raw SVI fitting with butterfly check, `SVISurface` (interpolation, calendar and butterfly arbitrage checks), delta-to-strike, 25-delta risk reversal / butterfly.
+* `data` - ccxt adapters (public endpoints, no keys): funding snapshots and history, Deribit-style option chains to USD quotes, implied vols, one SVI slice per expiry.
+* `divergence.options.implied` - Black-76 and a robust implied-volatility solver (used by the above, usable on its own).
 
 ### `divergence.performance`
 `PerformanceAnalyzer`: cumulative / annualised return, volatility, Sharpe, Sortino, max / average drawdown, information ratio, Jensen's alpha, beta.
@@ -84,6 +90,61 @@ from divergence.performance import PerformanceAnalyzer
 PerformanceAnalyzer([0.10, -0.20, 0.05, 0.10]).calculate_max_drawdown()   # -0.2
 ```
 
+### Crypto: funding, carry and the volatility surface
+
+```python
+from divergence.crypto.perps import carry_trade_pnl, cross_exchange_funding_edge, annualize_funding
+from divergence.crypto.data import make_exchange, fetch_option_quotes, add_implied_vols, fit_surface
+from divergence.crypto.volatility import smile_quotes
+
+annualize_funding(0.0001)                    # 0.01% per 8h = 10.95% a year
+
+# Long spot / short perp, 30 days: funding + basis convergence - fees
+carry_trade_pnl(60_000, 60_090, 63_000, 63_040, funding_rates, notional=50_000,
+                fee_spot=0.0008, fee_perp=0.0004, perp_leverage=5)
+
+# Short the venue with higher funding, long the other (rates normalised to 8h)
+cross_exchange_funding_edge(0.00030, 8, 0.00005, 8, round_trip_fee=0.0008, hold_hours=72)
+
+# Deribit option chain -> implied vols -> SVI surface
+deribit = make_exchange("deribit")
+quotes = add_implied_vols(fetch_option_quotes(deribit, "BTC"))
+surface, diagnostics = fit_surface(quotes)         # one SVI slice per expiry
+surface.is_arbitrage_free()                         # calendar + butterfly checks
+```
+
+Funding rates are **per funding interval** (positive = longs pay shorts) and the
+interval differs by exchange and symbol, so functions take `interval_hours`.
+Deribit options are quoted in BTC: price in USD = `price_btc * forward`, and
+IVs are computed with Black-76 at `r = 0` (this reproduces the exchange's own
+`mark_iv`). The exchange adapters are unit-tested against fake exchanges and
+Deribit's documented payload; **live endpoints are not exercised by the test
+suite**, so run `python examples/crypto_example.py --live` once against your
+exchange before relying on them.
+
+### Checking the crypto module against real exchanges
+
+```bash
+pip install -e ".[crypto]"
+python scripts/live_check.py funding                     # Binance / Bybit / KuCoin funding + cross-exchange edges
+python scripts/live_check.py history --symbol ETH/USDT:USDT --days 60
+python scripts/live_check.py options --plot smiles.png   # Deribit chain -> IV -> SVI surface
+python scripts/live_check.py all --offline               # same pipeline on synthetic exchanges, no network
+```
+
+Live runs (Deribit BTC, ~1000 quotes, 11-12 expiries): the module's implied vols matched Deribit's own
+`mark_iv` to a median of 0.07-0.14 volatility points and call and put deltas to within 0.002 (the worst IV
+difference, ~1 point, was a deep in-the-money call whose price is quantised to 1e-4 coin; calibration uses
+out-of-the-money quotes only), which confirms the
+Black-76 / `r = 0` / coin-to-USD-via-forward conventions. Cross-exchange funding tables are a
+single-snapshot extrapolation: the top "edges" are typically transient, illiquid or basis-dislocated
+tokens, so treat them as a screen, not as opportunities.
+
+The `options` section compares the module's implied vols and call deltas with
+the numbers Deribit itself reports (`fetch_greeks`) and prints PASS / WARN / FAIL
+checks (exit code 1 on any FAIL), so a broken adapter assumption shows up
+immediately instead of as a subtly wrong surface.
+
 Runnable scripts for every module are in [`examples/`](examples/).
 
 ## Tests
@@ -97,7 +158,10 @@ parity; tree / Monte Carlo convergence; Heston against its Black-Scholes limit
 and an independent SDE simulation; every Greek against finite differences;
 that hedges really zero the targeted Greeks and that simulated discrete delta
 hedging has zero mean error that shrinks with rebalancing frequency; hand-computed
-swap values; drawdown / Sharpe / Sortino / alpha / beta on known series.
+swap values; drawdown / Sharpe / Sortino / alpha / beta on known series; implied
+volatility round-trips over a grid of strikes, maturities and rates; SVI
+recovery of known parameters, butterfly / calendar arbitrage detection; and an
+end-to-end option-chain -> SVI-surface reconstruction.
 
 ## Upgrading from 0.1
 

@@ -11,7 +11,6 @@ If ``contract_size`` is given, the hedge is rounded to a whole number of
 contracts (see :func:`hedge_contracts`) and P&L uses the actually hedged
 quantity.
 """
-import math
 
 from divergence._validation import (
     check_non_negative, check_number, check_positive, deprecated,

@@ -4,11 +4,11 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "divergence"
-version = "0.2.0"
-description = "Derivatives analysis toolkit: futures, options, swaps and performance metrics"
+version = "0.3.0"
+description = "Derivatives analysis toolkit: futures, options, swaps, performance metrics and crypto perps/options"
 readme = "README.md"
 license = { text = "Apache-2.0" }
-requires-python = ">=3.9"
+requires-python = ">=3.10"
 dependencies = [
     "numpy>=1.24",
     "scipy>=1.10",
@@ -16,7 +16,8 @@ dependencies = [
 ]
 
 [project.optional-dependencies]
-dev = ["pytest>=7", "pytest-cov"]
+crypto = ["ccxt>=4.0"]
+dev = ["pytest>=7", "pytest-cov", "ccxt>=4.0"]
 
 [project.urls]
 Homepage = "https://github.com/ImplicitLayer/Divergence"
@@ -28,3 +29,7 @@ include = ["divergence*"]
 testpaths = ["tests"]
 addopts = "-ra"
 filterwarnings = ["error::DeprecationWarning:divergence"]
+
+[tool.ruff.lint]
+select = ["F", "E9"]
+ignore = ["F403", "F405"]      # package __init__ files re-export with star imports on purpose

@@ -10,13 +10,13 @@ EXAMPLES = sorted((pathlib.Path(__file__).resolve().parents[1] / "examples").glo
 
 
 def test_public_api_and_version():
-    assert divergence.__all__ == ["futures", "options", "swaps", "performance"]
+    assert divergence.__all__ == ["futures", "options", "swaps", "performance", "crypto"]
     for name in divergence.__all__:
         assert hasattr(divergence, name)
     assert divergence.__version__
 
 
-@pytest.mark.parametrize("module", ["futures", "options", "swaps", "performance"])
+@pytest.mark.parametrize("module", ["futures", "options", "swaps", "performance", "crypto"])
 def test_star_import_of_every_subpackage_works(module):
     ns = {}
     exec(f"from divergence.{module} import *", ns)
@@ -27,7 +27,8 @@ def test_star_import_of_every_subpackage_works(module):
 
 def test_no_public_name_collisions_between_submodules():
     seen = {}
-    for pkg in (divergence.futures, divergence.options, divergence.swaps, divergence.performance):
+    for pkg in (divergence.futures, divergence.options, divergence.swaps, divergence.performance,
+                divergence.crypto):
         for name in pkg.__all__:
             if name in {"pricing", "hedging", "strategies"}:
                 continue

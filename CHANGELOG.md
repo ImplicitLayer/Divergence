@@ -1,5 +1,37 @@
 # Changelog
 
+## 0.3.0
+
+New: **crypto derivatives** (`divergence.crypto`) and an implied-volatility solver.
+
+* `options.implied`: `black76`, `black76_vega`, `implied_volatility` (scalar or
+  array, parity-based OTM conversion for stability, `errors="nan"` mode) and
+  `implied_volatility_bs`. Reproduces Deribit's published `mark_iv` from its mark price.
+* `crypto.perps`: funding normalisation/annualisation, basis, implied carry
+  rate, premium index and Binance-style funding formula, funding-adjusted
+  fair price, cash-and-carry P&L, break-even holding periods, cross-exchange
+  funding edge, funding statistics.
+* `crypto.volatility`: raw SVI fit (multi-start, bounded), butterfly density
+  check, `SVISurface` with calendar/butterfly arbitrage checks, strike from
+  forward delta (closed form and on a smile), 25-delta risk reversal / butterfly.
+* `crypto.data`: ccxt adapters (injectable exchange object) for funding
+  snapshots/history and coin-quoted option chains -> USD quotes -> IVs -> fitted surface.
+* `scripts/live_check.py`: live smoke test (funding, history, options) that cross-checks IV and delta with the exchange; `--offline` mode is covered by the test suite.
+* Found by the first live run against Deribit/Binance/Bybit/KuCoin and fixed in this release:
+  `fit_surface` now ignores quotes priced below ~5 ticks and implied vols outside [5%, 500%]
+  (a weekly expiry with floor-priced wings had produced a 95-vol-point fit and a butterfly
+  violation), skips expiries under a day, weights by vega, uses a robust soft-L1 loss and trims
+  outliers (never more than 30% of a slice); `fit_svi(..., robust=True)`; the live check throttles
+  and retries `fetch_greeks` (Deribit returned `too_many_requests`), samples calls and puts, and
+  warns that cross-exchange funding edges extrapolate a single snapshot.
+* Second live run: the Bybit "FAIL" was a false alarm (a genuine -1.175% per 4h funding rate on one token
+  tripped an arbitrary 1% cap); the check now fails only on unit errors (median |rate| > 0.2% or any
+  rate above 10% per interval) and merely warns about extremes. `SVISurface` now remembers each slice's
+  quoted strike range (`k_ranges`) and `calendar_violations()` checks only where both slices have market
+  data; arbitrage that exists only in extrapolated wings is reported separately.
+* Packaging: optional `crypto` extra (`ccxt`), ruff in CI, version 0.3.0.
+* Test suite: 250 -> 800+ tests.
+
 ## 0.2.0
 
 This release fixes a number of **incorrect results** in 0.1. If you used the
